@@ -1,0 +1,87 @@
+name: Train Reversi Zero v7 60-Stage Weights
+
+on:
+  workflow_dispatch:
+    inputs:
+      games:
+        description: 'Self-play games to run (e.g. 1000000 for ~45m on 4 cores)'
+        required: true
+        default: '1000000'
+        type: string
+      threads:
+        description: 'Worker threads on GitHub runner (default 4)'
+        required: true
+        default: '4'
+        type: string
+      commit_weights:
+        description: 'Automatically commit updated weights.bin.gz & model_meta.json'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  train-60stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile 60-stage C++17 trainer
+        run: |
+          g++ -O3 -march=native -pthread -std=c++17 \
+            scripts/train_v7_60s.cpp -o /tmp/train_v7_60s
+
+      - name: Unpack current weights.bin.gz into raw float32 warm-start
+        run: |
+          python3 - << 'PYEOF'
+          import gzip, json, struct
+          with open('model_meta.json', 'r', encoding='utf-8') as f:
+              meta = json.load(f)
+          with gzip.open(meta['weights_file'], 'rb') as f:
+              raw = f.read()
+          n = meta['total_weights']
+          i16 = struct.unpack(f'<{n}h', raw)
+          inv_scale = 1.0 / meta['scale']
+          with open('/tmp/weights_in.bin', 'wb') as out:
+              out.write(struct.pack('<60f', *meta['bias']))
+              out.write(struct.pack('<60f', *meta['mob_w']))
+              out.write(struct.pack('<60f', *meta['parity_w']))
+              out.write(struct.pack(f'<{n}f', *(x * inv_scale for x in i16)))
+              out.write(b'\x00' * (n * 2))
+          print(f'Unpacked {n} weights for warm-start')
+          PYEOF
+
+      - name: Run multi-threaded 60-stage self-play training
+        run: |
+          /tmp/train_v7_60s \
+            --mode selfplay \
+            --threads ${{ inputs.threads }} \
+            --games ${{ inputs.games }} \
+            --in /tmp/weights_in.bin \
+            --out /tmp/weights_out.bin
+
+      - name: Quantize Int16 & pack gzip for GitHub Pages
+        run: |
+          python3 scripts/pack_v7.py /tmp/weights_out.bin weights.bin.gz model_meta.json
+          python3 - << 'PYEOF'
+          import json
+          with open('model_meta.json', 'r', encoding='utf-8') as f:
+              m = json.load(f)
+          m['weights_file'] = 'weights.bin.gz'
+          with open('model_meta.json', 'w', encoding='utf-8') as f:
+              json.dump(m, f, separators=(',', ':'))
+          PYEOF
+
+      - name: Commit & push updated weights
+        if: ${{ inputs.commit_weights }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add weights.bin.gz model_meta.json
+          git diff --cached --quiet || git commit -m "chore: update 60-stage v7 weights (${{ inputs.games }} games)"
+          git push
