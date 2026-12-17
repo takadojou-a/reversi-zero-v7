@@ -32,8 +32,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Compile 60-stage C++17 trainer
+        timeout-minutes: 10
         run: |
-          g++ -O3 -march=native -pthread -std=c++17 \
+          g++ --version
+          nproc
+          time g++ -O3 -march=native -pthread -std=c++17 \
             scripts/train_v7_60s.cpp -o /tmp/train_v7_60s
 
       - name: Unpack current weights.bin.gz into raw float32 warm-start
@@ -67,6 +70,7 @@ jobs:
 
       - name: Quantize Int16 & pack gzip for GitHub Pages
         run: |
+          python3 -c "import numpy" 2>/dev/null || pip install --quiet numpy
           python3 scripts/pack_v7.py /tmp/weights_out.bin weights.bin.gz model_meta.json
           python3 - << 'PYEOF'
           import json
