@@ -1,0 +1,1854 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Reversi Zero v7 — 並列WASM SIMD128 × 最大60段階評価 × 終盤WLD28手 × 12手定跡</title>
+<script src="coi-serviceworker.min.js"></script>
+<script src="book_lookup_v5.js"></script>
+<style>
+  :root {
+    --bg: #141716;
+    --surface: #1B201E;
+    --surface-2: #222926;
+    --border: #2C3531;
+    --felt: #184E37;
+    --felt-dark: #133E2B;
+    --felt-line: #0C2A1D;
+    --text: #ECEAE4;
+    --text-muted: #9AA39E;
+    --gold: #C8A252;
+    --gold-soft: rgba(200, 162, 82, 0.16);
+    --black-disc-top: #2C3034;
+    --black-disc-bot: #0D0F10;
+    --white-disc-top: #FAF8F4;
+    --white-disc-bot: #D5D0C5;
+    --danger: #D46A5E;
+    --good: #5EA882;
+    --good-soft: rgba(94, 168, 130, 0.16);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', system-ui, -apple-system, sans-serif;
+    line-height: 1.5;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .mono {
+    font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Header */
+  header {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 18px 20px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .brand h1 {
+    font-size: 1.35rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+
+  .brand .ver {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--gold);
+    background: var(--gold-soft);
+    border: 1px solid rgba(200, 162, 82, 0.4);
+    padding: 1px 7px;
+    border-radius: 999px;
+  }
+
+  .brand .sub {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .engine-badge {
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .engine-badge .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-muted);
+  }
+
+  .engine-badge.mt {
+    background: var(--good-soft);
+    border-color: rgba(94, 168, 130, 0.55);
+    color: #9EE0BC;
+  }
+
+  .engine-badge.mt .dot {
+    background: var(--good);
+    box-shadow: 0 0 6px var(--good);
+  }
+
+  .engine-badge.st {
+    background: var(--gold-soft);
+    border-color: rgba(200, 162, 82, 0.45);
+    color: var(--gold);
+  }
+
+  .engine-badge.st .dot {
+    background: var(--gold);
+  }
+
+  .icon-btn {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 0.8rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+  }
+
+  .icon-btn:hover {
+    border-color: var(--gold);
+    color: var(--text);
+  }
+
+  .icon-btn.active {
+    background: var(--gold-soft);
+    border-color: var(--gold);
+    color: var(--gold);
+  }
+
+  /* Loading banner */
+  .init-banner {
+    max-width: 1120px;
+    margin: 0 auto 8px;
+    padding: 0 20px;
+    font-size: 0.8rem;
+    color: var(--gold);
+    display: none;
+  }
+
+  /* Main Layout */
+  main {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 8px 20px 32px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 368px;
+    gap: 24px;
+    align-items: start;
+  }
+
+  @media (max-width: 900px) {
+    main {
+      grid-template-columns: 1fr;
+      gap: 18px;
+    }
+  }
+
+  /* Board Arena */
+  .arena {
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    gap: 14px;
+  }
+
+  /* Vertical Evaluation Gauge */
+  .eval-rail {
+    width: 28px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 22px 0 6px;
+    flex-shrink: 0;
+  }
+
+  .eval-label {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    text-align: center;
+  }
+
+  .eval-track {
+    flex: 1;
+    width: 10px;
+    background: var(--white-disc-top);
+    border-radius: 999px;
+    overflow: hidden;
+    position: relative;
+    border: 1px solid var(--border);
+  }
+
+  .eval-fill-black {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 50%;
+    background: #1C2023;
+    transition: height 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .eval-midline {
+    position: absolute;
+    top: 50%;
+    left: -2px;
+    right: -2px;
+    height: 2px;
+    background: var(--gold);
+    transform: translateY(-50%);
+    opacity: 0.85;
+  }
+
+  /* Board Frame */
+  .board-wrap {
+    flex: 1;
+    max-width: 560px;
+    position: relative;
+  }
+
+  .board-frame {
+    background: #102B1F;
+    border: 1px solid #264838;
+    border-radius: 14px;
+    padding: 22px 14px 14px 22px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    position: relative;
+  }
+
+  .coords-top {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    position: absolute;
+    top: 4px;
+    left: 22px;
+    right: 14px;
+    text-align: center;
+    font-size: 0.68rem;
+    color: rgba(200, 162, 82, 0.72);
+    user-select: none;
+  }
+
+  .coords-left {
+    display: grid;
+    grid-template-rows: repeat(8, 1fr);
+    position: absolute;
+    top: 22px;
+    bottom: 14px;
+    left: 0;
+    width: 22px;
+    align-items: center;
+    justify-items: center;
+    font-size: 0.68rem;
+    color: rgba(200, 162, 82, 0.72);
+    user-select: none;
+  }
+
+  .board-grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    aspect-ratio: 1 / 1;
+    background: var(--felt-line);
+    gap: 1.5px;
+    border: 1.5px solid var(--felt-line);
+    border-radius: 4px;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .cell {
+    background: radial-gradient(circle at 35% 30%, #1C5A40 0%, var(--felt) 70%, var(--felt-dark) 100%);
+    position: relative;
+    cursor: default;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .cell.legal { cursor: pointer; }
+
+  .cell.legal::after {
+    content: '';
+    width: 24%;
+    height: 24%;
+    border-radius: 50%;
+    background: rgba(236, 234, 228, 0.24);
+    transition: transform 0.14s ease, background 0.14s ease;
+  }
+
+  .cell.legal:hover::after {
+    transform: scale(1.45);
+    background: rgba(200, 162, 82, 0.65);
+  }
+
+  .cell.hint-cell {
+    box-shadow: inset 0 0 0 2.5px var(--gold);
+  }
+
+  .hint-badge {
+    position: absolute;
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--gold);
+    background: rgba(16, 20, 18, 0.85);
+    padding: 1px 4px;
+    border-radius: 4px;
+    pointer-events: none;
+    z-index: 4;
+  }
+
+  .disc {
+    width: 82%;
+    height: 82%;
+    border-radius: 50%;
+    position: relative;
+    transition: transform 0.28s cubic-bezier(0.3, 0.8, 0.2, 1);
+    box-shadow: 0 3px 6px rgba(0, 0, 0, 0.45), inset 0 1px 2px rgba(255, 255, 255, 0.25);
+  }
+
+  .disc.black {
+    background: radial-gradient(circle at 32% 28%, #3B4046 0%, var(--black-disc-top) 35%, var(--black-disc-bot) 100%);
+    border: 1px solid #090A0B;
+  }
+
+  .disc.white {
+    background: radial-gradient(circle at 32% 28%, #FFFFFF 0%, var(--white-disc-top) 55%, var(--white-disc-bot) 100%);
+    border: 1px solid #C2BCB0;
+  }
+
+  .disc.flipping { animation: discFlip 0.34s ease-in-out; }
+  .disc.placed { animation: discDrop 0.18s ease-out; }
+
+  @keyframes discFlip {
+    0% { transform: scale(1) rotateY(0deg); }
+    50% { transform: scale(1.08) rotateY(90deg); }
+    100% { transform: scale(1) rotateY(0deg); }
+  }
+
+  @keyframes discDrop {
+    0% { transform: scale(1.18); opacity: 0.7; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+
+  .last-dot {
+    position: absolute;
+    width: 18%;
+    height: 18%;
+    border-radius: 50%;
+    background: var(--gold);
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    box-shadow: 0 0 6px rgba(200, 162, 82, 0.8);
+    pointer-events: none;
+  }
+
+  .star-point {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--felt-line);
+    pointer-events: none;
+    z-index: 2;
+    transform: translate(-50%, -50%);
+  }
+
+  .board-toast {
+    position: absolute;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%) translateY(8px);
+    background: rgba(20, 23, 22, 0.94);
+    border: 1px solid var(--gold);
+    color: var(--text);
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 0.84rem;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s, transform 0.2s;
+    z-index: 10;
+    white-space: nowrap;
+  }
+
+  .board-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .result-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(14, 18, 16, 0.78);
+    backdrop-filter: blur(4px);
+    border-radius: 14px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 12;
+    padding: 20px;
+  }
+
+  .result-overlay.show { display: flex; }
+
+  .result-box {
+    background: var(--surface);
+    border: 1px solid var(--gold);
+    border-radius: 12px;
+    padding: 24px 28px;
+    text-align: center;
+    max-width: 300px;
+    width: 100%;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  }
+
+  .result-box h2 {
+    font-size: 1.35rem;
+    margin-bottom: 6px;
+    color: var(--gold);
+  }
+
+  .result-score {
+    font-size: 1.6rem;
+    font-weight: 700;
+    margin: 10px 0 16px;
+  }
+
+  .result-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+  }
+
+  /* Right Panel */
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 15px;
+  }
+
+  /* Scoreboard */
+  .score-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .player-pill {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    transition: border-color 0.2s, background 0.2s;
+  }
+
+  .player-pill.turn {
+    border-color: var(--gold);
+    background: rgba(200, 162, 82, 0.08);
+  }
+
+  .p-info {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .mini-disc {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .mini-disc.black {
+    background: radial-gradient(circle at 35% 30%, #444950, #0E1012);
+    border: 1px solid #000;
+  }
+
+  .mini-disc.white {
+    background: radial-gradient(circle at 35% 30%, #FFF, #CFCAC0);
+    border: 1px solid #B5B0A5;
+  }
+
+  .p-name { font-size: 0.82rem; font-weight: 600; }
+  .p-role { font-size: 0.7rem; color: var(--text-muted); }
+  .p-count { font-size: 1.45rem; font-weight: 700; }
+
+  .status-line {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+  }
+
+  .status-text {
+    color: var(--text);
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .spinner {
+    width: 12px;
+    height: 12px;
+    border: 2px solid rgba(200, 162, 82, 0.3);
+    border-top-color: var(--gold);
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+    display: none;
+  }
+
+  .spinner.show { display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Controls */
+  .ctrl-group { margin-bottom: 12px; }
+  .ctrl-group:last-child { margin-bottom: 0; }
+
+  .ctrl-label {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .seg-control {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    background: var(--bg);
+    padding: 3px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+  }
+
+  .seg-control.five { grid-template-columns: repeat(5, 1fr); }
+
+  .seg-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    padding: 6px 4px;
+    border-radius: 6px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .seg-btn:hover:not(:disabled) { color: var(--text); }
+
+  .seg-btn.active {
+    background: var(--surface-2);
+    color: var(--gold);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  }
+
+  .seg-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  .action-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .btn {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 0.82rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+
+  .btn:hover:not(:disabled) { border-color: var(--gold); }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .btn.primary {
+    background: var(--gold);
+    border-color: var(--gold);
+    color: #141716;
+    font-weight: 600;
+  }
+
+  .btn.primary:hover:not(:disabled) { background: #D6B263; }
+
+  /* Live AI Metrics */
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+
+  .metric {
+    background: var(--surface-2);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+
+  .metric-k { font-size: 0.69rem; color: var(--text-muted); }
+  .metric-v { font-size: 0.9rem; font-weight: 600; margin-top: 2px; color: var(--text); }
+  .metric-sub { font-size: 0.67rem; color: var(--text-muted); margin-top: 1px; }
+
+  /* Tabs */
+  .tab-bar {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 12px;
+  }
+
+  .tab-btn {
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--text-muted);
+    padding: 6px 10px 8px;
+    font-size: 0.8rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s;
+  }
+
+  .tab-btn.active {
+    color: var(--gold);
+    border-bottom-color: var(--gold);
+  }
+
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+
+  .chart-box {
+    width: 100%;
+    height: 132px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+
+  .bench-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.74rem;
+    margin-top: 10px;
+  }
+
+  .bench-table th, .bench-table td {
+    padding: 5px 5px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+  }
+
+  .bench-table th { color: var(--text-muted); font-weight: 500; }
+  .bench-table td.num { text-align: right; }
+  .win-hi { color: var(--good); font-weight: 600; }
+
+  .model-summary {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    margin-bottom: 10px;
+    font-size: 0.74rem;
+  }
+
+  .ms-item {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+  }
+
+  .ms-item span { color: var(--text-muted); display: block; font-size: 0.67rem; }
+  .ms-item strong { color: var(--text); font-size: 0.8rem; }
+
+  @media (max-width: 540px) {
+    .eval-rail { width: 22px; }
+    .board-frame { padding: 18px 10px 10px 18px; }
+    .coords-top { left: 18px; right: 10px; font-size: 0.62rem; }
+    .coords-left { width: 18px; top: 18px; bottom: 10px; font-size: 0.62rem; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <h1>Reversi Zero</h1>
+    <span class="ver mono">v7</span>
+    <span class="sub" id="brandSub">並列WASM SIMD128 × 終盤WLD28手 × 12手定跡</span>
+  </div>
+  <div class="header-actions">
+    <span id="engineBadge" class="engine-badge mono" title="実行エンジン状態">
+      <span class="dot"></span>
+      <span id="engineBadgeText">WASM 初期化中...</span>
+    </span>
+    <button id="btnSound" class="icon-btn active" type="button" aria-label="効果音の切り替え">音: ON</button>
+  </div>
+</header>
+
+<div id="initBanner" class="init-banner mono">Reversi Zero v7 エンジンと評価モデルを読み込み中...</div>
+
+<main>
+  <section class="arena" aria-label="オセロ盤">
+    <div class="eval-rail" title="AIの形勢評価（上が白有利、下が黒有利）">
+      <div class="eval-label mono">白</div>
+      <div class="eval-track">
+        <div class="eval-fill-black" id="evalFillBlack"></div>
+        <div class="eval-midline"></div>
+      </div>
+      <div class="eval-label mono">黒</div>
+    </div>
+
+    <div class="board-wrap">
+      <div class="board-frame">
+        <div class="coords-top mono">
+          <span>A</span><span>B</span><span>C</span><span>D</span><span>E</span><span>F</span><span>G</span><span>H</span>
+        </div>
+        <div class="coords-left mono">
+          <span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span>
+        </div>
+        <div id="boardGrid" class="board-grid"></div>
+        <div id="boardToast" class="board-toast"></div>
+        <div id="resultOverlay" class="result-overlay">
+          <div class="result-box">
+            <h2 id="resultTitle">終局</h2>
+            <div id="resultSub" style="font-size:0.84rem; color:var(--text-muted);"></div>
+            <div id="resultScore" class="result-score mono">32 - 32</div>
+            <div class="result-actions">
+              <button id="btnResultClose" class="btn" type="button">盤面を見る</button>
+              <button id="btnResultNew" class="btn primary" type="button">もう一局</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="sidebar">
+    <!-- Score & Status -->
+    <div class="panel">
+      <div class="score-row">
+        <div id="pillBlack" class="player-pill turn">
+          <div class="p-info">
+            <div class="mini-disc black"></div>
+            <div>
+              <div class="p-name">黒（先手）</div>
+              <div class="p-role" id="roleBlack">あなた</div>
+            </div>
+          </div>
+          <div id="countBlack" class="p-count mono">2</div>
+        </div>
+        <div id="pillWhite" class="player-pill">
+          <div class="p-info">
+            <div class="mini-disc white"></div>
+            <div>
+              <div class="p-name">白（後手）</div>
+              <div class="p-role" id="roleWhite">AI 最強</div>
+            </div>
+          </div>
+          <div id="countWhite" class="p-count mono">2</div>
+        </div>
+      </div>
+
+      <div class="status-line">
+        <div class="status-text">
+          <span id="thinkSpinner" class="spinner"></span>
+          <span id="statusText">エンジン準備中...</span>
+        </div>
+        <span id="plyInfo" class="mono">手数 0 / 残り 60</span>
+      </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="panel">
+      <div class="ctrl-group">
+        <div class="ctrl-label">
+          <span>AIの強さ</span>
+          <span id="levelDesc" class="mono">D18 / E28 WLD+ProbCut・12手定跡</span>
+        </div>
+        <div class="seg-control five" id="levelSeg">
+          <button class="seg-btn" data-lv="1" type="button">Lv.1</button>
+          <button class="seg-btn" data-lv="2" type="button">Lv.2</button>
+          <button class="seg-btn" data-lv="3" type="button">Lv.3</button>
+          <button class="seg-btn" data-lv="4" type="button">Lv.4</button>
+          <button class="seg-btn active" data-lv="5" type="button">最強</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">
+          <span>並列スレッド数 (Lazy SMP)</span>
+          <span id="threadDesc" class="mono">検出中...</span>
+        </div>
+        <div class="seg-control five" id="threadSeg">
+          <button class="seg-btn active" data-threads="auto" type="button">Auto</button>
+          <button class="seg-btn" data-threads="1" type="button">1</button>
+          <button class="seg-btn" data-threads="2" type="button">2</button>
+          <button class="seg-btn" data-threads="4" type="button">4</button>
+          <button class="seg-btn" data-threads="8" type="button">8</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>対局モード</span></div>
+        <div class="seg-control" id="modeSeg">
+          <button class="seg-btn active" data-mode="human_black" type="button">先手（黒）</button>
+          <button class="seg-btn" data-mode="human_white" type="button">後手（白）</button>
+          <button class="seg-btn" data-mode="ai_vs_ai" type="button">AI観戦</button>
+        </div>
+      </div>
+
+      <div class="action-grid">
+        <button id="btnUndo" class="btn" type="button">待った</button>
+        <button id="btnHint" class="btn" type="button">ヒント</button>
+        <button id="btnNew" class="btn primary" type="button">新規対局</button>
+      </div>
+    </div>
+
+    <!-- Live Search Telemetry -->
+    <div class="panel">
+      <div class="metrics-grid">
+        <div class="metric">
+          <div class="metric-k">形勢（黒視点）</div>
+          <div id="metricEval" class="metric-v mono">±0.0</div>
+          <div id="metricEvalSub" class="metric-sub mono">評価値</div>
+        </div>
+        <div class="metric">
+          <div class="metric-k">読み深さ</div>
+          <div id="metricDepth" class="metric-v mono">—</div>
+          <div id="metricDepthSub" class="metric-sub mono">—</div>
+        </div>
+        <div class="metric">
+          <div class="metric-k">探索ノード / NPS</div>
+          <div id="metricNodes" class="metric-v mono">—</div>
+          <div id="metricNps" class="metric-sub mono">—</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Analytics Tabs -->
+    <div class="panel">
+      <div class="tab-bar">
+        <button class="tab-btn active" data-tab="evalChart" type="button">形勢推移</button>
+        <button class="tab-btn" data-tab="trainReport" type="button">v7 仕様・並列性能</button>
+      </div>
+
+      <div id="tab-evalChart" class="tab-pane active">
+        <div class="chart-box">
+          <svg id="evalSvg" viewBox="0 0 320 132" width="100%" height="100%" preserveAspectRatio="none"></svg>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:0.7rem; color:var(--text-muted); margin-top:6px;">
+          <span>上：黒有利（+64）</span>
+          <span>下：白有利（-64）</span>
+        </div>
+      </div>
+
+      <div id="tab-trainReport" class="tab-pane">
+        <div class="model-summary">
+          <div class="ms-item"><span>エンジン</span><strong id="specEngine" class="mono">並列WASM SIMD128 (49.5KB)</strong></div>
+          <div class="ms-item"><span>評価モデル</span><strong id="specModel" class="mono">読み込み中...</strong></div>
+          <div class="ms-item"><span>共有置換表</span><strong class="mono">32MB Lockless XOR (209万件)</strong></div>
+          <div class="ms-item"><span>起動・キャッシュ</span><strong id="specBoot" class="mono">IndexedDB 対応</strong></div>
+        </div>
+        <table class="bench-table">
+          <thead>
+            <tr><th>Node.js 2スレッド並列計測</th><th class="num">2T NPS</th><th class="num">高速化</th></tr>
+          </thead>
+          <tbody id="benchBody" class="mono"></tbody>
+        </table>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<script>
+'use strict';
+
+// ============================================================
+// Audio Synthesizer (Web Audio API)
+// ============================================================
+const Sound = {
+  ctx: null,
+  enabled: true,
+  ensure() {
+    if (!this.enabled) return null;
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) this.ctx = new AC();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    return this.ctx;
+  },
+  playPlace() {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator(), gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(210, now);
+    osc.frequency.exponentialRampToValueAtTime(75, now + 0.055);
+    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(now); osc.stop(now + 0.07);
+  },
+  playFlip(count) {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const n = Math.min(count, 6);
+    for (let i = 0; i < n; i++) {
+      const t = ctx.currentTime + 0.045 + i * 0.032;
+      const osc = ctx.createOscillator(), gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(340 + i * 38, t);
+      osc.frequency.exponentialRampToValueAtTime(160, t + 0.035);
+      gain.gain.setValueAtTime(0.08, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(t); osc.stop(t + 0.045);
+    }
+  },
+  playEnd() {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    [523.25, 659.25, 783.99].forEach((freq, i) => {
+      const t = ctx.currentTime + i * 0.09;
+      const osc = ctx.createOscillator(), gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.11, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(t); osc.stop(t + 0.36);
+    });
+  }
+};
+
+// ============================================================
+// IndexedDB Weight Cache (repeat visits boot in <100ms)
+// ============================================================
+const IDB_NAME = 'ReversiZeroV7Cache';
+const IDB_STORE = 'weights';
+
+function openCacheDB() {
+  return new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) return reject(new Error('No IndexedDB'));
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbGet(key) {
+  try {
+    const db = await openCacheDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch (_) { return null; }
+}
+
+async function idbSet(key, val) {
+  try {
+    const db = await openCacheDB();
+    await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(val, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch (_) {}
+}
+
+async function fetchAndDecompressWeights(meta) {
+  const cacheKey = `${meta.version}:${meta.total_weights}:${meta.scale}`;
+  const cached = await idbGet(cacheKey);
+  if (cached && cached.byteLength === meta.total_weights * 2) {
+    return { weights: new Int16Array(cached), fromCache: true };
+  }
+  const url = meta.weights_file || 'weights.bin.gz';
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status} while fetching ${url}`);
+
+  let buf;
+  if (typeof DecompressionStream !== 'undefined' && resp.body) {
+    const ds = new DecompressionStream('gzip');
+    const decompressed = resp.body.pipeThrough(ds);
+    buf = await new Response(decompressed).arrayBuffer();
+  } else {
+    const raw = await resp.arrayBuffer();
+    const ds = new DecompressionStream('gzip');
+    const w = ds.writable.getWriter();
+    w.write(new Uint8Array(raw));
+    w.close();
+    buf = await new Response(ds.readable).arrayBuffer();
+  }
+  if (buf.byteLength !== meta.total_weights * 2) {
+    throw new Error(`Weights size mismatch: got ${buf.byteLength}, expected ${meta.total_weights * 2}`);
+  }
+  await idbSet(cacheKey, buf);
+  return { weights: new Int16Array(buf), fromCache: false };
+}
+
+// ============================================================
+// Multi-Threaded WASM SIMD128 Engine Manager (MT + ST Fallback)
+// ============================================================
+const MAX_STAGES = 60;
+const STAGE_STRIDE = 167265;
+const MAX_WEIGHTS = MAX_STAGES * STAGE_STRIDE;
+const PARAMS_LEN = MAX_STAGES * 3 + 1;
+const MEM_PAGES = 1280; // 80 MB linear memory
+
+const Engine = {
+  canMT: false,
+  mode: 'st',
+  hwThreads: Math.min(8, Math.max(1, navigator.hardwareConcurrency || 4)),
+  threadPref: 'auto',
+  activeThreads: 1,
+  wasmModule: null,
+  memory: null,
+  mainEx: null,
+  workers: [],
+  meta: null,
+  weightsRef: null,
+  pendingSearch: null,
+
+  getDesiredThreads() {
+    if (!this.canMT) return 1;
+    if (this.threadPref === 'auto') return this.hwThreads;
+    const n = Number(this.threadPref) || 1;
+    return Math.max(1, Math.min(8, n));
+  },
+
+  async init(meta, weightsInt16) {
+    this.meta = meta;
+    this.weightsRef = weightsInt16;
+    this.canMT = Boolean(window.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined');
+
+    if (this.canMT) {
+      try {
+        this.memory = new WebAssembly.Memory({ initial: MEM_PAGES, maximum: MEM_PAGES, shared: true });
+        const resp = await fetch('engine_v7_mt.wasm');
+        const bytes = await resp.arrayBuffer();
+        this.wasmModule = await WebAssembly.compile(bytes);
+        const inst = await WebAssembly.instantiate(this.wasmModule, {
+          env: { memory: this.memory, now_ms: () => performance.now() }
+        });
+        this.mainEx = inst.exports;
+        this.mainEx.init_engine();
+        this.loadModelIntoMain(weightsInt16, meta);
+        this.mode = 'mt';
+        this.activeThreads = this.getDesiredThreads();
+        await this.ensureWorkers(this.activeThreads);
+        return;
+      } catch (err) {
+        console.warn('[ReversiZero v7] MT init failed, falling back to ST:', err);
+        this.canMT = false;
+      }
+    }
+
+    // Single-thread fallback
+    this.mode = 'st';
+    this.activeThreads = 1;
+    const resp = await fetch('engine_v7_st.wasm');
+    const bytes = await resp.arrayBuffer();
+    this.wasmModule = await WebAssembly.compile(bytes);
+    const inst = await WebAssembly.instantiate(this.wasmModule, {
+      env: { now_ms: () => performance.now() }
+    });
+    this.mainEx = inst.exports;
+    this.mainEx.init_engine();
+    this.loadModelIntoMain(weightsInt16, meta);
+
+    const w = new Worker('worker_v7.js');
+    await new Promise((resolve, reject) => {
+      w.onmessage = (e) => {
+        if (e.data.type === 'ready') resolve();
+        else if (e.data.type === 'error') reject(new Error(e.data.message));
+      };
+      w.onerror = reject;
+      const copyBuf = weightsInt16.slice().buffer;
+      w.postMessage({ type: 'init_st', wasmModule: this.wasmModule, weightsBuf: copyBuf, meta }, [copyBuf]);
+    });
+    this.workers = [w];
+  },
+
+  loadModelIntoMain(wInt16, meta) {
+    const ex = this.mainEx;
+    const buf = this.mode === 'mt' ? this.memory.buffer : ex.memory.buffer;
+    const numStages = Math.max(1, Math.min(MAX_STAGES, (meta.num_stages | 0) || 30));
+    ex.set_num_stages(numStages);
+    const wView = new Int16Array(buf, ex.get_weights_ptr(), MAX_WEIGHTS);
+    const pView = new Float32Array(buf, ex.get_params_ptr(), PARAMS_LEN);
+    wView.set(wInt16);
+    for (let i = 0; i < numStages; i++) {
+      pView[i] = (meta.bias && meta.bias[i]) ? meta.bias[i] : 0;
+      pView[MAX_STAGES + i] = (meta.mob_w && meta.mob_w[i] !== undefined) ? meta.mob_w[i] : 1.0;
+      pView[MAX_STAGES * 2 + i] = (meta.parity_w && meta.parity_w[i]) ? meta.parity_w[i] : 0;
+    }
+    pView[MAX_STAGES * 3] = 1.0 / (meta.scale || 1.0);
+    ex.fold_weights();
+  },
+
+  async ensureWorkers(count) {
+    if (this.mode !== 'mt') return;
+    const needed = Math.max(1, Math.min(8, count));
+    const promises = [];
+    while (this.workers.length < needed) {
+      const tid = this.workers.length;
+      const w = new Worker('worker_v7.js');
+      promises.push(new Promise((resolve, reject) => {
+        const onInit = (e) => {
+          if (e.data.type === 'ready') {
+            w.removeEventListener('message', onInit);
+            resolve();
+          } else if (e.data.type === 'error') {
+            w.removeEventListener('message', onInit);
+            reject(new Error(e.data.message));
+          }
+        };
+        w.addEventListener('message', onInit);
+        w.onerror = reject;
+        w.postMessage({ type: 'init_mt', tid, wasmModule: this.wasmModule, memory: this.memory });
+      }));
+      this.workers.push(w);
+    }
+    if (promises.length) await Promise.all(promises);
+  },
+
+  async setThreadPref(pref) {
+    this.threadPref = pref;
+    this.activeThreads = this.getDesiredThreads();
+    if (this.mode === 'mt') {
+      await this.ensureWorkers(this.activeThreads);
+    }
+    updateThreadUI();
+  },
+
+  stopSearch() {
+    if (this.mainEx && this.mode === 'mt') {
+      this.mainEx.wasm_stop_search();
+    }
+  },
+
+  clearTT() {
+    if (this.mode === 'mt' && this.mainEx) {
+      this.mainEx.clear_tt();
+    } else if (this.workers[0]) {
+      this.workers[0].postMessage({ type: 'clear_tt' });
+    }
+  },
+
+  getMoves(pLo, pHi, oLo, oHi) {
+    const lo = this.mainEx.wasm_get_moves(pLo >>> 0, pHi >>> 0, oLo >>> 0, oHi >>> 0) >>> 0;
+    const hi = this.mainEx.get_out_hi() >>> 0;
+    return [lo, hi];
+  },
+
+  getFlips(pLo, pHi, oLo, oHi, sq) {
+    const lo = this.mainEx.wasm_get_flips(pLo >>> 0, pHi >>> 0, oLo >>> 0, oHi >>> 0, sq | 0) >>> 0;
+    const hi = this.mainEx.get_out_hi() >>> 0;
+    return [lo, hi];
+  },
+
+  popcnt64(lo, hi) {
+    return this.mainEx.wasm_popcnt64(lo >>> 0, hi >>> 0);
+  },
+
+  evaluate(pLo, pHi, oLo, oHi, mobDiff, discs) {
+    return this.mainEx.wasm_evaluate(pLo >>> 0, pHi >>> 0, oLo >>> 0, oHi >>> 0, mobDiff | 0, discs | 0);
+  },
+
+  async search(token, pLo, pHi, oLo, oHi, cfg) {
+    // Check 12-ply opening book instantly before waking workers
+    if (cfg.useBook && typeof lookupBook === 'function') {
+      const bk = lookupBook(pLo, pHi, oLo, oHi);
+      if (bk) {
+        return {
+          sq: bk.sq, score: bk.score, depth: 12, nodes: 1,
+          exact: false, wldOnly: false, book: true, elapsedMs: 0, threads: 1
+        };
+      }
+    }
+
+    const nThreads = this.mode === 'mt' ? this.activeThreads : 1;
+    if (this.mode === 'mt') {
+      await this.ensureWorkers(nThreads);
+      this.mainEx.wasm_prepare_search();
+    }
+
+    const t0 = performance.now();
+    const promises = [];
+    for (let tid = 0; tid < nThreads; tid++) {
+      const w = this.workers[tid];
+      promises.push(new Promise((resolve) => {
+        const handler = (e) => {
+          const m = e.data;
+          if (m.token !== token) return;
+          if (m.type === 'done' || m.type === 'error') {
+            w.removeEventListener('message', handler);
+            resolve(m);
+          }
+        };
+        w.addEventListener('message', handler);
+        w.postMessage({
+          type: 'search',
+          token,
+          numThreads: nThreads,
+          pLo, pHi, oLo, oHi,
+          maxDepth: cfg.maxDepth,
+          endgameDepth: cfg.endgame,
+          timeLimitMs: cfg.timeMs,
+          noise: cfg.noise || 0,
+          useMPC: !!cfg.useMPC
+        });
+      }));
+    }
+
+    const results = await Promise.all(promises);
+    const wallMs = Math.max(1, Math.round(performance.now() - t0));
+    const primary = results.find((r) => r.tid === 0) || results[0];
+    const totalNodes = results.reduce((acc, r) => acc + (r.nodes || 0), 0);
+
+    return {
+      sq: primary.sq !== undefined ? primary.sq : -1,
+      score: primary.score || 0,
+      depth: primary.depth || 0,
+      nodes: totalNodes,
+      exact: !!primary.exact,
+      wldOnly: !!primary.wldOnly,
+      book: false,
+      elapsedMs: wallMs,
+      threads: nThreads
+    };
+  }
+};
+
+// ============================================================
+// Level Configs & Game State
+// ============================================================
+const LEVELS = {
+  1: { name: 'Lv.1', desc: '深さ1・ゆらぎあり（入門）', maxDepth: 1, endgame: 4, timeMs: 120, noise: 7.0, useMPC: false, useBook: false },
+  2: { name: 'Lv.2', desc: '深さ4・終盤8手完全読み（初級）', maxDepth: 4, endgame: 8, timeMs: 250, noise: 1.5, useMPC: false, useBook: false },
+  3: { name: 'Lv.3', desc: '深さ8・終盤14手完全読み・定跡', maxDepth: 8, endgame: 14, timeMs: 800, noise: 0.0, useMPC: false, useBook: true },
+  4: { name: 'Lv.4', desc: '並列WASM 深さ14(MPC)・終盤20手・定跡', maxDepth: 14, endgame: 20, timeMs: 2000, noise: 0.0, useMPC: true, useBook: true },
+  5: { name: '最強', desc: 'D18 / E28 WLD+ProbCut・4.5秒並列・12手定跡', maxDepth: 18, endgame: 28, timeMs: 4500, noise: 0.0, useMPC: true, useBook: true }
+};
+
+const state = {
+  bLo: 0, bHi: 0, wLo: 0, wHi: 0,
+  turn: 0,
+  level: 5,
+  mode: 'human_black',
+  history: [],
+  evalHistory: [0],
+  lastSq: -1,
+  hintSq: -1,
+  hintScore: null,
+  thinking: false,
+  gameOver: false,
+  ready: false,
+  aiTimer: null,
+  searchToken: 0
+};
+
+// ============================================================
+// Board DOM & Rendering
+// ============================================================
+const boardGrid = document.getElementById('boardGrid');
+const cells = [];
+
+function buildBoardDOM() {
+  boardGrid.innerHTML = '';
+  cells.length = 0;
+  for (let sq = 0; sq < 64; sq++) {
+    const div = document.createElement('div');
+    div.className = 'cell';
+    div.dataset.sq = String(sq);
+    div.addEventListener('click', () => onCellClick(sq));
+    boardGrid.appendChild(div);
+    cells.push(div);
+  }
+  [[2, 2], [2, 6], [6, 2], [6, 6]].forEach(([r, c]) => {
+    const sp = document.createElement('div');
+    sp.className = 'star-point';
+    sp.style.left = (c * 12.5) + '%';
+    sp.style.top = (r * 12.5) + '%';
+    boardGrid.appendChild(sp);
+  });
+}
+
+function isHumanTurn() {
+  if (state.gameOver || !state.ready) return false;
+  if (state.mode === 'ai_vs_ai') return false;
+  return state.mode === 'human_black' ? state.turn === 0 : state.turn === 1;
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById('boardToast');
+  el.textContent = msg;
+  el.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function updateThreadUI() {
+  const badge = document.getElementById('engineBadge');
+  const badgeText = document.getElementById('engineBadgeText');
+  const threadDesc = document.getElementById('threadDesc');
+
+  if (Engine.mode === 'mt' && Engine.activeThreads > 1) {
+    badge.className = 'engine-badge mono mt';
+    badgeText.textContent = `並列WASM SIMD128 (${Engine.activeThreads}スレッド)`;
+    threadDesc.textContent = `有効: ${Engine.activeThreads}T (CPU ${Engine.hwThreads}コア)`;
+  } else if (Engine.mode === 'mt') {
+    badge.className = 'engine-badge mono st';
+    badgeText.textContent = '単一スレッドWASM (1T選択中)';
+    threadDesc.textContent = `有効: 1T (最大 ${Engine.hwThreads}T可能)`;
+  } else {
+    badge.className = 'engine-badge mono st';
+    badgeText.textContent = '単一スレッドWASM';
+    threadDesc.textContent = 'COI未有効のため1Tフォールバック';
+  }
+
+  document.querySelectorAll('#threadSeg .seg-btn').forEach((btn) => {
+    const v = btn.dataset.threads;
+    btn.classList.toggle('active', v === Engine.threadPref);
+    if (!Engine.canMT && v !== 'auto' && v !== '1') {
+      btn.disabled = true;
+      btn.title = 'SharedArrayBuffer (crossOriginIsolated) が必要です';
+    } else {
+      btn.disabled = false;
+      btn.title = '';
+    }
+  });
+}
+
+function renderBoard(placedSq = -1, flippedMaskLo = 0, flippedMaskHi = 0) {
+  if (!state.ready) return;
+  const [pLo, pHi, oLo, oHi] = state.turn === 0
+    ? [state.bLo, state.bHi, state.wLo, state.wHi]
+    : [state.wLo, state.wHi, state.bLo, state.bHi];
+  const [legLo, legHi] = Engine.getMoves(pLo, pHi, oLo, oHi);
+  const allowClick = isHumanTurn() && !state.thinking;
+
+  for (let sq = 0; sq < 64; sq++) {
+    const cell = cells[sq];
+    const bit = sq < 32 ? (1 << sq) : (1 << (sq - 32));
+    const isB = sq < 32 ? (state.bLo & bit) : (state.bHi & bit);
+    const isW = sq < 32 ? (state.wLo & bit) : (state.wHi & bit);
+    const isLegal = allowClick && (sq < 32 ? (legLo & bit) : (legHi & bit));
+    const isFlipped = sq < 32 ? (flippedMaskLo & bit) : (flippedMaskHi & bit);
+
+    cell.className = 'cell' + (isLegal ? ' legal' : '') + (sq === state.hintSq ? ' hint-cell' : '');
+    cell.innerHTML = '';
+
+    if (isB || isW) {
+      const d = document.createElement('div');
+      d.className = 'disc ' + (isB ? 'black' : 'white');
+      if (sq === placedSq) d.classList.add('placed');
+      else if (isFlipped) d.classList.add('flipping');
+      cell.appendChild(d);
+      if (sq === state.lastSq) {
+        const dot = document.createElement('div');
+        dot.className = 'last-dot';
+        cell.appendChild(dot);
+      }
+    } else if (sq === state.hintSq && state.hintScore !== null) {
+      const hb = document.createElement('div');
+      hb.className = 'hint-badge mono';
+      hb.textContent = (state.hintScore >= 0 ? '+' : '') + state.hintScore.toFixed(1);
+      cell.appendChild(hb);
+    }
+  }
+
+  const bc = Engine.popcnt64(state.bLo, state.bHi);
+  const wc = Engine.popcnt64(state.wLo, state.wHi);
+  const empty = 64 - bc - wc;
+  document.getElementById('countBlack').textContent = String(bc);
+  document.getElementById('countWhite').textContent = String(wc);
+  document.getElementById('plyInfo').textContent = `手数 ${bc + wc - 4} / 残り ${empty}`;
+
+  document.getElementById('pillBlack').classList.toggle('turn', !state.gameOver && state.turn === 0);
+  document.getElementById('pillWhite').classList.toggle('turn', !state.gameOver && state.turn === 1);
+
+  const lvName = LEVELS[state.level].name;
+  document.getElementById('roleBlack').textContent = state.mode === 'human_black' ? 'あなた' : `AI ${lvName}`;
+  document.getElementById('roleWhite').textContent = state.mode === 'human_white' ? 'あなた' : `AI ${lvName}`;
+
+  const spinner = document.getElementById('thinkSpinner');
+  const statusText = document.getElementById('statusText');
+  if (state.gameOver) {
+    spinner.classList.remove('show');
+    statusText.textContent = bc > wc ? '黒の勝ち' : (wc > bc ? '白の勝ち' : '引き分け');
+  } else if (state.thinking) {
+    spinner.classList.add('show');
+    const tLabel = Engine.mode === 'mt' ? ` (${Engine.activeThreads}T)` : '';
+    statusText.textContent = `${state.turn === 0 ? '黒' : '白'} AIが思考中${tLabel}...`;
+  } else {
+    spinner.classList.remove('show');
+    statusText.textContent = (state.turn === 0 ? '黒' : '白') + 'の手番です';
+  }
+
+  document.getElementById('btnUndo').disabled = state.thinking || state.history.length === 0 || state.mode === 'ai_vs_ai';
+  document.getElementById('btnHint').disabled = state.thinking || !isHumanTurn() || state.gameOver;
+}
+
+function updateEvalGauge(blackScore, res = null) {
+  const clamped = Math.max(-48, Math.min(48, blackScore));
+  const pct = 50 + (clamped / 48) * 46;
+  document.getElementById('evalFillBlack').style.height = pct.toFixed(1) + '%';
+
+  const exact = res && res.exact;
+  const wldOnly = res && res.wldOnly;
+  const sign = blackScore > 0.05 ? '+' : (blackScore < -0.05 ? '' : '±');
+  const valStr = exact ? `${sign}${Math.round(blackScore)}` : `${sign}${blackScore.toFixed(1)}`;
+  document.getElementById('metricEval').textContent = wldOnly ? (blackScore > 0 ? '黒必勝' : '白必勝') : (exact ? `確定 ${valStr}` : valStr);
+  document.getElementById('metricEvalSub').textContent = res && res.book ? '12手定跡ヒット' : (exact ? (wldOnly ? 'WLD必勝証明' : '終盤完全読み') : 'パターン評価');
+
+  if (res && res.depth !== null && res.depth !== undefined) {
+    document.getElementById('metricDepth').textContent = res.book ? '定跡' : (exact ? `終盤 ${res.depth}` : `深さ ${res.depth}`);
+    document.getElementById('metricDepthSub').textContent = res.threads ? `${res.threads}スレッド` : '—';
+  }
+  if (res && res.nodes !== null && res.nodes !== undefined) {
+    const n = res.nodes;
+    const nStr = n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : (n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
+    document.getElementById('metricNodes').textContent = nStr;
+    if (res.elapsedMs > 0 && n > 10) {
+      const nps = n / (res.elapsedMs / 1000);
+      const npsStr = nps >= 1e6 ? (nps / 1e6).toFixed(2) + 'M NPS' : (nps / 1e3).toFixed(0) + 'k NPS';
+      document.getElementById('metricNps').textContent = `${npsStr} · ${res.elapsedMs}ms`;
+    } else {
+      document.getElementById('metricNps').textContent = `${res.elapsedMs || 0}ms`;
+    }
+  }
+}
+
+function renderEvalChart() {
+  const svg = document.getElementById('evalSvg');
+  const hist = state.evalHistory;
+  const W = 320, H = 132, mid = H / 2;
+  let html = `<line x1="0" y1="${mid}" x2="${W}" y2="${mid}" stroke="#2C3531" stroke-dasharray="3,3" stroke-width="1"/>`;
+  if (hist.length >= 2) {
+    const pts = hist.map((v, i) => {
+      const x = (i / Math.max(1, hist.length - 1)) * (W - 12) + 6;
+      const c = Math.max(-48, Math.min(48, v));
+      const y = mid - (c / 48) * (mid - 10);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(' ');
+    html += `<polyline fill="none" stroke="#C8A252" stroke-width="2" points="${pts}" stroke-linejoin="round" stroke-linecap="round"/>`;
+    const lastV = hist[hist.length - 1];
+    const lx = W - 6;
+    const ly = mid - (Math.max(-48, Math.min(48, lastV)) / 48) * (mid - 10);
+    html += `<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3.5" fill="#C8A252"/>`;
+  } else {
+    html += `<text x="160" y="70" text-anchor="middle" fill="#9AA39E" font-size="11">対局が進むと形勢グラフが描かれます</text>`;
+  }
+  svg.innerHTML = html;
+}
+
+function renderBenchTable() {
+  const rows = [
+    ['中盤 D14 (MPC)', '6.71M NPS', '1.44x'],
+    ['中盤 D16 (MPC)', '5.17M NPS', '1.23x'],
+    ['終盤 E20 (WLD)', '48.84M NPS', '1.07x'],
+    ['終盤 E22 (ProbCut)', '51.16M NPS', '1.62x'],
+    ['終盤 E24 (ProbCut)', '27.27M NPS', '1.26x'],
+    ['終盤 E26 (ProbCut)', '26.67M NPS', '1.13x']
+  ];
+  document.getElementById('benchBody').innerHTML = rows.map(([k, nps, sp]) =>
+    `<tr><td>${k}</td><td class="num">${nps}</td><td class="num win-hi">${sp}</td></tr>`
+  ).join('');
+}
+
+// ============================================================
+// Game Flow
+// ============================================================
+function startNewGame() {
+  if (state.aiTimer) { clearTimeout(state.aiTimer); state.aiTimer = null; }
+  Engine.stopSearch();
+  state.searchToken++;
+  state.bLo = (1 << 28) >>> 0; state.bHi = (1 << 3) >>> 0;
+  state.wLo = (1 << 27) >>> 0; state.wHi = (1 << 4) >>> 0;
+  state.turn = 0;
+  state.history = [];
+  state.evalHistory = [0];
+  state.lastSq = -1;
+  state.hintSq = -1;
+  state.hintScore = null;
+  state.thinking = false;
+  state.gameOver = false;
+  document.getElementById('resultOverlay').classList.remove('show');
+  updateEvalGauge(0, null);
+  document.getElementById('metricDepth').textContent = '—';
+  document.getElementById('metricDepthSub').textContent = '—';
+  document.getElementById('metricNodes').textContent = '—';
+  document.getElementById('metricNps').textContent = '—';
+  renderEvalChart();
+  renderBoard();
+  scheduleNextIfAI();
+}
+
+function applyMove(sq, fromSearchRes = null) {
+  const [pLo, pHi, oLo, oHi] = state.turn === 0
+    ? [state.bLo, state.bHi, state.wLo, state.wHi]
+    : [state.wLo, state.wHi, state.bLo, state.bHi];
+
+  const [fLo, fHi] = Engine.getFlips(pLo, pHi, oLo, oHi, sq);
+  if (fLo === 0 && fHi === 0) return false;
+
+  state.history.push({
+    bLo: state.bLo, bHi: state.bHi, wLo: state.wLo, wHi: state.wHi,
+    turn: state.turn, lastSq: state.lastSq, evalLen: state.evalHistory.length
+  });
+
+  const mvLo = sq < 32 ? (1 << sq) >>> 0 : 0;
+  const mvHi = sq >= 32 ? (1 << (sq - 32)) >>> 0 : 0;
+  const flipCnt = Engine.popcnt64(fLo, fHi);
+
+  if (state.turn === 0) {
+    state.bLo = (state.bLo | mvLo | fLo) >>> 0;
+    state.bHi = (state.bHi | mvHi | fHi) >>> 0;
+    state.wLo = (state.wLo ^ fLo) >>> 0;
+    state.wHi = (state.wHi ^ fHi) >>> 0;
+  } else {
+    state.wLo = (state.wLo | mvLo | fLo) >>> 0;
+    state.wHi = (state.wHi | mvHi | fHi) >>> 0;
+    state.bLo = (state.bLo ^ fLo) >>> 0;
+    state.bHi = (state.bHi ^ fHi) >>> 0;
+  }
+
+  const moverTurn = state.turn;
+  state.lastSq = sq;
+  state.hintSq = -1;
+  state.hintScore = null;
+  state.turn ^= 1;
+
+  Sound.playPlace();
+  Sound.playFlip(flipCnt);
+
+  let blackScore;
+  if (fromSearchRes) {
+    blackScore = moverTurn === 0 ? fromSearchRes.score : -fromSearchRes.score;
+    updateEvalGauge(blackScore, fromSearchRes);
+  } else {
+    const [mbLo, mbHi] = Engine.getMoves(state.bLo, state.bHi, state.wLo, state.wHi);
+    const [mwLo, mwHi] = Engine.getMoves(state.wLo, state.wHi, state.bLo, state.bHi);
+    const mb = Engine.popcnt64(mbLo, mbHi), mw = Engine.popcnt64(mwLo, mwHi);
+    const discs = Engine.popcnt64(state.bLo, state.bHi) + Engine.popcnt64(state.wLo, state.wHi);
+    blackScore = state.turn === 0
+      ? Engine.evaluate(state.bLo, state.bHi, state.wLo, state.wHi, mb - mw, discs)
+      : -Engine.evaluate(state.wLo, state.wHi, state.bLo, state.bHi, mw - mb, discs);
+    updateEvalGauge(blackScore, null);
+  }
+  state.evalHistory.push(blackScore);
+  renderEvalChart();
+
+  const [nPLo, nPHi, nOLo, nOHi] = state.turn === 0
+    ? [state.bLo, state.bHi, state.wLo, state.wHi]
+    : [state.wLo, state.wHi, state.bLo, state.bHi];
+  const [nmLo, nmHi] = Engine.getMoves(nPLo, nPHi, nOLo, nOHi);
+  if (nmLo === 0 && nmHi === 0) {
+    const [omLo, omHi] = Engine.getMoves(nOLo, nOHi, nPLo, nPHi);
+    if (omLo === 0 && omHi === 0) {
+      state.gameOver = true;
+      renderBoard(sq, fLo, fHi);
+      finishGame();
+      return true;
+    } else {
+      const passedName = state.turn === 0 ? '黒' : '白';
+      state.turn ^= 1;
+      showToast(`${passedName}は打てる場所がないためパス`);
+    }
+  }
+
+  renderBoard(sq, fLo, fHi);
+  scheduleNextIfAI();
+  return true;
+}
+
+function finishGame() {
+  Sound.playEnd();
+  const bc = Engine.popcnt64(state.bLo, state.bHi);
+  const wc = Engine.popcnt64(state.wLo, state.wHi);
+  const titleEl = document.getElementById('resultTitle');
+  const subEl = document.getElementById('resultSub');
+  document.getElementById('resultScore').textContent = `黒 ${bc} − ${wc} 白`;
+
+  if (bc === wc) {
+    titleEl.textContent = '引き分け';
+    subEl.textContent = '互角の名局でした';
+  } else if (state.mode === 'ai_vs_ai') {
+    titleEl.textContent = bc > wc ? '黒 AI の勝利' : '白 AI の勝利';
+    subEl.textContent = `${Math.abs(bc - wc)}石差で決着`;
+  } else {
+    const humanWon = (state.mode === 'human_black' && bc > wc) || (state.mode === 'human_white' && wc > bc);
+    titleEl.textContent = humanWon ? 'あなたの勝利！' : 'AI の勝利';
+    subEl.textContent = humanWon ? `${Math.abs(bc - wc)}石差でAIを撃破` : `Reversi Zero v7が${Math.abs(bc - wc)}石差で制勝`;
+  }
+  updateEvalGauge(bc - wc, { exact: true, depth: 0 });
+  setTimeout(() => {
+    if (state.gameOver) document.getElementById('resultOverlay').classList.add('show');
+  }, 420);
+}
+
+function onCellClick(sq) {
+  if (!isHumanTurn() || state.thinking) return;
+  applyMove(sq);
+}
+
+function scheduleNextIfAI() {
+  if (state.gameOver || !state.ready || isHumanTurn()) return;
+  if (state.aiTimer) clearTimeout(state.aiTimer);
+  const delay = state.mode === 'ai_vs_ai' ? 250 : 180;
+  state.aiTimer = setTimeout(() => triggerAIMove(), delay);
+}
+
+async function triggerAIMove() {
+  if (state.gameOver || !state.ready || isHumanTurn() || state.thinking) return;
+  state.thinking = true;
+  renderBoard();
+
+  const myToken = ++state.searchToken;
+  const [pLo, pHi, oLo, oHi] = state.turn === 0
+    ? [state.bLo, state.bHi, state.wLo, state.wHi]
+    : [state.wLo, state.wHi, state.bLo, state.bHi];
+  const cfg = LEVELS[state.level];
+  const res = await Engine.search(myToken, pLo, pHi, oLo, oHi, cfg);
+
+  if (myToken !== state.searchToken) return;
+  state.thinking = false;
+  if (res.sq >= 0) applyMove(res.sq, res);
+  else renderBoard();
+}
+
+// ============================================================
+// UI Event Wiring
+// ============================================================
+document.querySelectorAll('#levelSeg .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const lv = Number(btn.dataset.lv);
+    state.level = lv;
+    document.querySelectorAll('#levelSeg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    document.getElementById('levelDesc').textContent = LEVELS[lv].desc;
+    try { localStorage.setItem('rz_v7_lv', String(lv)); } catch (_) {}
+    renderBoard();
+  });
+});
+
+document.querySelectorAll('#threadSeg .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    const pref = btn.dataset.threads;
+    try { localStorage.setItem('rz_v7_threads', pref); } catch (_) {}
+    await Engine.setThreadPref(pref);
+    showToast(`スレッド設定: ${pref === 'auto' ? 'Auto' : pref + 'T'}（現在 ${Engine.activeThreads}T）`);
+  });
+});
+
+document.querySelectorAll('#modeSeg .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.mode = btn.dataset.mode;
+    document.querySelectorAll('#modeSeg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    startNewGame();
+  });
+});
+
+document.getElementById('btnNew').addEventListener('click', startNewGame);
+document.getElementById('btnResultNew').addEventListener('click', startNewGame);
+document.getElementById('btnResultClose').addEventListener('click', () => {
+  document.getElementById('resultOverlay').classList.remove('show');
+});
+
+document.getElementById('btnUndo').addEventListener('click', () => {
+  if (state.thinking || state.history.length === 0 || state.mode === 'ai_vs_ai') return;
+  const humanSide = state.mode === 'human_black' ? 0 : 1;
+  let snap = state.history.pop();
+  while (snap && snap.turn !== humanSide && state.history.length > 0) snap = state.history.pop();
+  if (!snap) return;
+  state.bLo = snap.bLo; state.bHi = snap.bHi;
+  state.wLo = snap.wLo; state.wHi = snap.wHi;
+  state.turn = snap.turn; state.lastSq = snap.lastSq;
+  state.hintSq = -1; state.hintScore = null;
+  state.gameOver = false;
+  state.evalHistory = state.evalHistory.slice(0, snap.evalLen);
+  document.getElementById('resultOverlay').classList.remove('show');
+  updateEvalGauge(state.evalHistory[state.evalHistory.length - 1] || 0, null);
+  renderEvalChart();
+  renderBoard();
+});
+
+document.getElementById('btnHint').addEventListener('click', async () => {
+  if (state.thinking || !isHumanTurn() || state.gameOver) return;
+  state.thinking = true;
+  renderBoard();
+  const myToken = ++state.searchToken;
+  const [pLo, pHi, oLo, oHi] = state.turn === 0
+    ? [state.bLo, state.bHi, state.wLo, state.wHi]
+    : [state.wLo, state.wHi, state.bLo, state.bHi];
+  const res = await Engine.search(myToken, pLo, pHi, oLo, oHi, {
+    maxDepth: 12, endgame: 18, timeMs: 1000, noise: 0, useMPC: true, useBook: true
+  });
+  if (myToken !== state.searchToken) return;
+  state.thinking = false;
+  if (res.sq >= 0) {
+    state.hintSq = res.sq;
+    state.hintScore = res.score;
+    const col = 'ABCDEFGH'[res.sq & 7];
+    const row = (res.sq >> 3) + 1;
+    showToast(`推奨手: ${col}${row}（予想石差 ${res.score >= 0 ? '+' : ''}${res.score.toFixed(1)}）`);
+  }
+  renderBoard();
+});
+
+document.getElementById('btnSound').addEventListener('click', () => {
+  Sound.enabled = !Sound.enabled;
+  const b = document.getElementById('btnSound');
+  b.textContent = Sound.enabled ? '音: ON' : '音: OFF';
+  b.classList.toggle('active', Sound.enabled);
+});
+
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.tab;
+    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + target));
+  });
+});
+
+// ============================================================
+// Boot Sequence (Parallel fetch + IndexedDB weight cache)
+// ============================================================
+window.addEventListener('load', async () => {
+  const bootT0 = performance.now();
+  buildBoardDOM();
+  renderBenchTable();
+
+  try {
+    const savedLv = Number(localStorage.getItem('rz_v7_lv'));
+    if (savedLv >= 1 && savedLv <= 5) {
+      state.level = savedLv;
+      document.querySelectorAll('#levelSeg .seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.lv) === savedLv));
+      document.getElementById('levelDesc').textContent = LEVELS[savedLv].desc;
+    }
+    const savedThreads = localStorage.getItem('rz_v7_threads');
+    if (savedThreads) Engine.threadPref = savedThreads;
+  } catch (_) {}
+
+  const banner = document.getElementById('initBanner');
+  banner.style.display = 'block';
+
+  try {
+    const [metaResp, bookResp] = await Promise.all([
+      fetch('model_meta.json'),
+      fetch('opening_book_v5.json')
+    ]);
+    if (!metaResp.ok) throw new Error('model_meta.json の取得に失敗しました');
+    const meta = await metaResp.json();
+    const bookJson = bookResp.ok ? await bookResp.json() : null;
+
+    banner.textContent = `評価モデル (${meta.num_stages}段階・${(meta.total_weights / 1e6).toFixed(2)}M重み) を展開中...`;
+    const { weights, fromCache } = await fetchAndDecompressWeights(meta);
+
+    if (bookJson && typeof loadBook === 'function') {
+      loadBook(bookJson);
+    }
+
+    await Engine.init(meta, weights);
+    updateThreadUI();
+
+    const bootMs = Math.round(performance.now() - bootT0);
+    document.getElementById('specModel').textContent = `${meta.num_stages}段階×46パターン (${(meta.total_weights / 1e6).toFixed(2)}M重み)`;
+    document.getElementById('specBoot').textContent = `${bootMs}ms (${fromCache ? 'IndexedDBキャッシュ' : '初回Gzip展開→保存'})`;
+    document.getElementById('brandSub').textContent = `${meta.num_stages}段階評価 × 並列WASM SIMD128 × 終盤WLD28手 × 12手定跡`;
+
+    state.ready = true;
+    banner.style.display = 'none';
+    startNewGame();
+  } catch (err) {
+    banner.textContent = '初期化エラー: ' + (err && err.message ? err.message : String(err));
+    document.getElementById('statusText').textContent = '初期化に失敗しました';
+  }
+});
+</script>
+</body>
+</html>
