@@ -1114,14 +1114,18 @@ const Engine = {
         });
         this.mainEx = inst.exports;
         this.mainEx.init_engine();
-        this.loadModelIntoMain(weightsInt16, meta);
         this.mode = 'mt';
+        this.loadModelIntoMain(weightsInt16, meta);
         this.activeThreads = this.getDesiredThreads();
         await this.ensureWorkers(this.activeThreads);
         return;
       } catch (err) {
         console.warn('[ReversiZero v7] MT init failed, falling back to ST:', err);
         this.canMT = false;
+        this.mode = 'st';
+        this.workers.forEach(w => w.terminate());
+        this.workers = [];
+        this.memory = null;
       }
     }
 
