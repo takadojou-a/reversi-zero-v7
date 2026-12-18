@@ -1031,7 +1031,9 @@ async function idbSet(key, val) {
     const db = await openCacheDB();
     await new Promise((resolve) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(val, key);
+      const store = tx.objectStore(IDB_STORE);
+      store.clear();
+      store.put(val, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
@@ -1045,7 +1047,8 @@ async function fetchAndDecompressWeights(meta) {
     return { weights: new Int16Array(cached), fromCache: true };
   }
   const url = meta.weights_file || 'weights.bin.gz';
-  const resp = await fetch(url);
+  const sep = url.includes('?') ? '&' : '?';
+  const resp = await fetch(`${url}${sep}v=${encodeURIComponent(meta.version || '')}`);
   if (!resp.ok) throw new Error(`HTTP ${resp.status} while fetching ${url}`);
 
   let buf;
@@ -1823,7 +1826,7 @@ window.addEventListener('load', async () => {
 
   try {
     const [metaResp, bookResp] = await Promise.all([
-      fetch('model_meta.json'),
+      fetch('model_meta.json', { cache: 'no-cache' }),
       fetch('opening_book_v5.json')
     ]);
     if (!metaResp.ok) throw new Error('model_meta.json の取得に失敗しました');
