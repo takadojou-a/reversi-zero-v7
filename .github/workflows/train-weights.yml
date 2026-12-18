@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       games:
-        description: 'Self-play games to run (e.g. 1000000 for ~45m on 4 cores)'
+        description: 'Self-play games to run (e.g. 1000000)'
         required: true
         default: '1000000'
         type: string
@@ -14,20 +14,54 @@ on:
         default: '4'
         type: string
       commit_weights:
-        description: 'Automatically commit updated weights.bin.gz & model_meta.json'
+        description: 'Commit updated weights if the H2H gate passes'
         required: false
         default: true
         type: boolean
+      min_winrate:
+        description: 'Gate: minimum WinRate % vs current weights (independent seed, quantized)'
+        required: false
+        default: '53.0'
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: train-weights-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   train-60stage:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 340
+    permissions:
+      contents: write
+    env:
+      GAMES: ${{ inputs.games }}
+      THREADS: ${{ inputs.threads }}
+      MIN_WINRATE: ${{ inputs.min_winrate }}
 
     steps:
+      - name: Validate inputs
+        run: |
+          python3 - <<'PYEOF'
+          import os, sys
+          def check(name, lo, hi):
+              v = os.environ[name]
+              if not v.isdigit() or not (lo <= int(v) <= hi):
+                  sys.exit(f"Invalid {name}={v!r}: expected integer {lo}..{hi}")
+          check("GAMES", 1000, 5000000)
+          check("THREADS", 1, 16)
+          try:
+              mw = float(os.environ["MIN_WINRATE"])
+          except ValueError:
+              sys.exit(f"Invalid MIN_WINRATE={os.environ['MIN_WINRATE']!r}")
+          if not (50.0 <= mw <= 100.0):
+              sys.exit(f"Invalid MIN_WINRATE={mw}: expected 50..100")
+          print(f"games={os.environ['GAMES']} threads={os.environ['THREADS']} min_winrate={mw}")
+          PYEOF
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -40,8 +74,9 @@ jobs:
             scripts/train_v7_60s.cpp -o /tmp/train_v7_60s
 
       - name: Unpack current weights.bin.gz into raw float32 warm-start
+        timeout-minutes: 5
         run: |
-          python3 - << 'PYEOF'
+          python3 - <<'PYEOF'
           import gzip, json, struct
           with open('model_meta.json', 'r', encoding='utf-8') as f:
               meta = json.load(f)
@@ -60,32 +95,100 @@ jobs:
           PYEOF
 
       - name: Run multi-threaded 60-stage self-play training
+        id: train
+        timeout-minutes: 280
         run: |
+          set -o pipefail
           /tmp/train_v7_60s \
             --mode selfplay \
-            --threads ${{ inputs.threads }} \
-            --games ${{ inputs.games }} \
+            --threads "$THREADS" \
+            --games "$GAMES" \
             --in /tmp/weights_in.bin \
-            --out /tmp/weights_out.bin
+            --out /tmp/weights_out.bin | tee /tmp/train.log
+          best_games=$(grep -oE 'Best at [0-9]+ games' /tmp/train.log | tail -1 | grep -oE '[0-9]+' || echo 0)
+          echo "best_games=$best_games" >> "$GITHUB_OUTPUT"
+          echo "Best checkpoint at $best_games games"
 
-      - name: Quantize Int16 & pack gzip for GitHub Pages
+      - name: H2H gate (independent seed, quantized)
+        id: gate
+        timeout-minutes: 20
         run: |
-          python3 -c "import numpy" 2>/dev/null || pip install --quiet numpy
-          python3 scripts/pack_v7.py /tmp/weights_out.bin weights.bin.gz model_meta.json
-          python3 - << 'PYEOF'
-          import json
-          with open('model_meta.json', 'r', encoding='utf-8') as f:
-              m = json.load(f)
-          m['weights_file'] = 'weights.bin.gz'
-          with open('model_meta.json', 'w', encoding='utf-8') as f:
-              json.dump(m, f, separators=(',', ':'))
+          set -o pipefail
+          if [ "${{ steps.train.outputs.best_games }}" = "0" ]; then
+            echo "Training never beat the initial weights; skipping adoption."
+            echo "accepted=false" >> "$GITHUB_OUTPUT"
+            echo "winrate=" >> "$GITHUB_OUTPUT"
+            echo "avgdiff=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          /tmp/train_v7_60s --mode bench \
+            --modelA /tmp/weights_out.bin --modelB /tmp/weights_in.bin \
+            --quantA 1 --quantB 1 \
+            --pairs 100 --depth 6 --exact 14 \
+            --seed 0xA1B2C3D4E5F6 --threads "$THREADS" | tee /tmp/bench.log
+          python3 - <<'PYEOF'
+          import os, re
+          log = open('/tmp/bench.log').read()
+          m = re.search(r'WinRate:\s*([0-9.]+)%,\s*AvgDiff:\s*([+-]?[0-9.]+)', log)
+          if not m:
+              raise SystemExit('Could not parse bench result')
+          winrate, avgdiff = float(m.group(1)), float(m.group(2))
+          accepted = winrate >= float(os.environ['MIN_WINRATE']) and avgdiff > 0
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f"accepted={'true' if accepted else 'false'}\n")
+              f.write(f"winrate={winrate}\n")
+              f.write(f"avgdiff={avgdiff}\n")
+          print(f"Gate: WinRate={winrate}% AvgDiff={avgdiff:+.2f} -> {'ACCEPTED' if accepted else 'REJECTED'}")
           PYEOF
 
+      - name: Quantize Int16 & pack gzip for GitHub Pages
+        if: steps.gate.outputs.accepted == 'true'
+        timeout-minutes: 10
+        run: |
+          python3 scripts/pack_v7.py /tmp/weights_out.bin weights.bin.gz model_meta.json | tee /tmp/pack.log
+
+      - name: Upload training artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: train-weights-${{ github.run_id }}
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            /tmp/train.log
+            /tmp/bench.log
+            /tmp/pack.log
+            /tmp/weights_out.bin
+            weights.bin.gz
+            model_meta.json
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "## Train Reversi Zero v7"
+            echo ""
+            echo "| Item | Value |"
+            echo "|---|---|"
+            echo "| Games | $GAMES |"
+            echo "| Threads | $THREADS |"
+            echo "| Best checkpoint | ${{ steps.train.outputs.best_games }} games |"
+            echo "| Gate WinRate | ${{ steps.gate.outputs.winrate }}% (min $MIN_WINRATE%) |"
+            echo "| Gate AvgDiff | ${{ steps.gate.outputs.avgdiff }} |"
+            echo "| Accepted | ${{ steps.gate.outputs.accepted }} |"
+            echo "| Commit weights | ${{ inputs.commit_weights }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Commit & push updated weights
-        if: ${{ inputs.commit_weights }}
+        if: steps.gate.outputs.accepted == 'true' && inputs.commit_weights
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add weights.bin.gz model_meta.json
-          git diff --cached --quiet || git commit -m "chore: update 60-stage v7 weights (${{ inputs.games }} games)"
+          if git diff --cached --quiet; then
+            echo "No weight changes to commit."
+            exit 0
+          fi
+          git commit -m "chore: update 60-stage v7 weights ($GAMES games, gate WinRate ${{ steps.gate.outputs.winrate }}%)"
+          git pull --rebase --autostash origin "$GITHUB_REF_NAME"
           git push
